@@ -1,0 +1,8 @@
+{
+  "AutoCheckOnStart": true,
+  "AutoLaunchWhenHealthy": false,
+  "SyncProxyEnvOnLaunch": false,
+  "CustomProxy": "",
+  "GeminiApiKey": "",
+  "AntigravityExePath": ""
+}

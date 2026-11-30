@@ -1,0 +1,16 @@
+# User local runtime settings (may contain personal paths or optional Gemini API Key)
+config.json
+
+# Packaging & temporary build outputs
+dist/
+bin/
+obj/
+*.pdb
+*.user
+*.suo
+.vs/
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store
