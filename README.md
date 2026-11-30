@@ -1,0 +1,2 @@
+# antigravity-netkcheck
+用于检测antigravity网络使用环境是否正常
