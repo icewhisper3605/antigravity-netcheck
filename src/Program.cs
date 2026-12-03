@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Antigravity Network & Gemini Smoothness Checker")]
 [assembly: AssemblyDescription("Zero-risk pre-launch network, login eligibility, and Gemini HTTP/2 smoothness diagnostic utility for Google Antigravity.")]
 [assembly: AssemblyProduct("AntigravityNetCheck")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace AntigravityNetCheck
 {
