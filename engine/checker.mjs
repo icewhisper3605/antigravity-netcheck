@@ -16,9 +16,10 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-// Unsupported regions for Google Antigravity / Personal Gemini Code Assist
+// Hard-restricted / sanctioned fallback regions (HK & MO are officially supported as of Dec 2026;
+// all other regions are dynamically verified via live antigravity.google gateway eligibility checks)
 const UNSUPPORTED_COUNTRIES = new Set([
-  'CN', 'HK', 'MO', 'RU', 'BY', 'IR', 'KP', 'SY', 'CU'
+  'CN', 'RU', 'BY', 'IR', 'KP', 'SY', 'CU'
 ]);
 
 const COUNTRY_NAMES_ZH = {
@@ -1420,7 +1421,7 @@ async function main() {
       step2Status = 'fail';
       const curLoc = directTrace.ok ? formatCountry(directTrace.country) : '外网连接受阻';
       step2Summary = `未检测到系统代理或 TUN 虚拟网卡（当前直连状态: ${curLoc}）`;
-      recommendations.push('未检测到代理或 TUN 虚拟网卡，请先开启代理软件并建议启用 TUN 模式，选择日本/新加坡/台湾/美国等支持地区节点。');
+      recommendations.push('未检测到代理或 TUN 虚拟网卡，请先开启代理软件并建议启用 TUN 模式，选择香港/澳门/台湾/新加坡/日本/美国等支持地区节点。');
       effectiveProxyForProbes = null;
     }
   }
@@ -1449,10 +1450,10 @@ async function main() {
   });
 
   // =========================================================================
-  // STEP 3: Egress IP Geo Eligibility & Google IP Reputation Check
+  // STEP 3: Egress IP Dynamic Geo Eligibility & Google IP Reputation Check
   // =========================================================================
-  emitEvent('progress', { step: 3, total: 6, title: '正在评估出口 IP 地区准入资格与 Google 节点信誉度...' });
-  const [geoInfo, gen204Res] = await Promise.all([
+  emitEvent('progress', { step: 3, total: 6, title: '正在实时验证出口地区官方准入状态与 Google 节点信誉度...' });
+  const [geoInfo, gen204Res, portalEarlyRes] = await Promise.all([
     lookupDetailedGeoIp(effectiveProxyForProbes),
     probeGoogleEndpoint({
       host: 'www.google.com',
@@ -1462,13 +1463,29 @@ async function main() {
       proxy: effectiveProxyForProbes,
       pingCount: 0,
       timeoutMs: 5500
+    }),
+    probeGoogleEndpoint({
+      host: 'antigravity.google',
+      label: 'Antigravity 官方门户与准入配置',
+      pathStr: '/',
+      method: 'HEAD',
+      proxy: effectiveProxyForProbes,
+      pingCount: 0,
+      timeoutMs: 6000
     })
   ]);
 
   let step3Status = 'pass';
   let step3Summary = '';
   const countryCode = geoInfo.country || proxyTrace?.country || directTrace.country || '';
-  const regionSupported = Boolean(countryCode) && !UNSUPPORTED_COUNTRIES.has(countryCode);
+  const livePortalGeoBlocked =
+    portalEarlyRes.statusCode === 403 ||
+    portalEarlyRes.statusCode === 451 ||
+    /unavailable|unsupported|ineligible/i.test(String(portalEarlyRes.redirectLocation || ''));
+  const regionSupported =
+    Boolean(countryCode) &&
+    !UNSUPPORTED_COUNTRIES.has(countryCode) &&
+    !livePortalGeoBlocked;
   const isDatacenter = classifyDatacenterOrg(geoInfo.org);
   const googleCaptchaFlagged =
     gen204Res.statusCode === 429 ||
@@ -1478,16 +1495,15 @@ async function main() {
   if (!geoInfo.ok && !gen204Res.ok) {
     step3Status = 'fail';
     step3Summary = `无法获取出口公网信息且无法连接 Google (${gen204Res.error || '连接超时'})`;
-    recommendations.push('当前网络完全无法访问 Google 基础连通节点，请切换可用的海外代理节点。');
+    recommendations.push('当前网络完全无法访问 Google 基础连通节点，请切换可用的支持地区代理节点。');
   } else if (countryCode && UNSUPPORTED_COUNTRIES.has(countryCode)) {
     step3Status = 'fail';
-    if (countryCode === 'HK') {
-      step3Summary = `当前出口为「中国香港 (HK)」(${geoInfo.ip}) — Antigravity 官方不支持香港地区！`;
-      recommendations.push('请勿使用香港 (HK) 节点登录 Antigravity（会报错 UNSUPPORTED_LOCATION）！请切换至新加坡 (SG)、日本 (JP)、中国台湾 (TW) 或美国 (US) 节点。');
-    } else {
-      step3Summary = `当前出口「${formatCountry(countryCode)}」不在 Antigravity 官方支持地区列表内`;
-      recommendations.push(`当前出口位于 ${formatCountry(countryCode)}，不在支持范围内，请切换至日本/新加坡/台湾/欧美等支持地区节点，并确保与 Google 账号关联地区匹配。`);
-    }
+    step3Summary = `当前出口「${formatCountry(countryCode)}」处于 Antigravity 受限/不支持服务区`;
+    recommendations.push(`当前出口位于 ${formatCountry(countryCode)}，不在支持范围内，请切换至中国香港/澳门/台湾、新加坡、日本或欧美等支持地区节点，并确保与 Google 账号关联地区匹配。`);
+  } else if (livePortalGeoBlocked) {
+    step3Status = 'fail';
+    step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 被 antigravity.google 实时判定为地区受限 (HTTP ${portalEarlyRes.statusCode || 'Redirect'})`;
+    recommendations.push('官方门户实时准入探测未通过（常见于部分广播 IP/机房 IP 被 Google 数据库定位至受限地区），请更换支持 Google AI 解锁的纯净节点。');
   } else if (googleCaptchaFlagged) {
     step3Status = 'fail';
     step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 已被 Google 风控限流/触发验证码 (HTTP ${gen204Res.statusCode})`;
@@ -1496,11 +1512,14 @@ async function main() {
     step3Status = 'warn';
     step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) · Google 204 探针状态异常 (${gen204Res.statusCode || gen204Res.error})`;
     recommendations.push('Google generate_204 连通性探针未返回标准 204 状态，可能存在透明网页面劫持或代理规则未覆盖 google.com。');
+  } else if (countryCode === 'HK' || countryCode === 'MO') {
+    step3Status = 'pass';
+    step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 实时准入通过（官方已开放港澳支持） · 节点信誉纯净 (204 OK)`;
   } else if (isDatacenter) {
     step3Status = 'pass';
-    step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 支持准入 · Google 204 信誉正常 (机房ISP: ${geoInfo.org.slice(0, 28)})`;
+    step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 实时准入通过 · Google 204 信誉正常 (机房ISP: ${geoInfo.org.slice(0, 28)})`;
   } else {
-    step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 符合准入要求 · Google 节点信誉纯净 (204 OK)`;
+    step3Summary = `出口 ${formatCountry(countryCode)} (${geoInfo.ip}) 实时准入通过 · Google 节点信誉纯净 (204 OK)`;
   }
 
   if (geoInfo.ok) {
@@ -1512,6 +1531,13 @@ async function main() {
     formatEndpointLogLine(gen204Res, false)
   );
   emitLog(step3Status, '准入评估', step3Summary);
+  if (step3Status === 'pass' && (countryCode === 'HK' || countryCode === 'MO')) {
+    emitLog(
+      'info',
+      '港澳提示',
+      'Google 现已支持中国香港与中国澳门地区访问 Antigravity；请确认个人 Google 账号关联地区 (ToS) 同样在受支持区域，且第三方模型权限以账号内实际列表为准。'
+    );
+  }
 
   checks.push({
     id: 'geo_risk',
@@ -1527,6 +1553,7 @@ async function main() {
       regionSupported,
       isDatacenter,
       generate204Status: gen204Res.statusCode,
+      portalStatus: portalEarlyRes.statusCode,
       googleCaptchaFlagged
     }
   });
@@ -1535,15 +1562,17 @@ async function main() {
   // STEP 4: Antigravity Login & OAuth Chain Check (Zero Credentials, Polite)
   // =========================================================================
   emitEvent('progress', { step: 4, total: 6, title: '正在无痕检测 Antigravity 登录门户与 OAuth 认证链路...' });
-  const authTargets = [
-    { host: 'antigravity.google', label: 'Antigravity 官方门户与准入配置', pathStr: '/' },
+  const portalEpOk = portalEarlyRes.ok && portalEarlyRes.certTrusted && !livePortalGeoBlocked;
+  emitLog(portalEpOk ? 'pass' : 'fail', '登录链路', formatEndpointLogLine(portalEarlyRes, false));
+
+  const remainingAuthTargets = [
     { host: 'accounts.google.com', label: 'Google 账号登录中心', pathStr: '/generate_204' },
     { host: 'oauth2.googleapis.com', label: 'OAuth2 令牌交换网关', pathStr: '/' }
   ];
 
-  const authResults = await Promise.all(
-    authTargets.map(async (target, i) => {
-      if (i > 0) await sleep(i * 120); // polite staggered start across distinct hosts
+  const remainingAuthResults = await Promise.all(
+    remainingAuthTargets.map(async (target, i) => {
+      if (i > 0) await sleep(i * 120);
       const r = await probeGoogleEndpoint({
         ...target,
         method: 'HEAD',
@@ -1556,6 +1585,8 @@ async function main() {
       return r;
     })
   );
+
+  const authResults = [portalEarlyRes, ...remainingAuthResults];
 
   const portalRes = authResults[0];
   const accountsRes = authResults[1];
@@ -1670,7 +1701,7 @@ async function main() {
     step5Status = 'warn';
     smoothnessGrade = '一般（高延迟/抖动）';
     step5Summary = `HTTP/2 流延迟 ${combinedPingMs}ms · 抖动 ${combinedJitterMs}ms · 丢帧率 ${lossMax}%（长对话偶有卡顿）`;
-    recommendations.push(`当前节点到 Gemini 网关流延迟 (${combinedPingMs}ms) 或抖动 (${combinedJitterMs}ms) 偏高，建议优先选择新加坡、日本或台湾优质专线节点以提升代码补全与对话流畅度。`);
+    recommendations.push(`当前节点到 Gemini 网关流延迟 (${combinedPingMs}ms) 或抖动 (${combinedJitterMs}ms) 偏高，建议优先选择香港、台湾、新加坡或日本优质专线节点以提升代码补全与对话流畅度。`);
   } else if (combinedPingMs !== null && combinedPingMs <= 185 && combinedJitterMs <= 38) {
     smoothnessGrade = '极佳（丝滑流畅）';
     step5Summary = `HTTP/2 多路复用稳定 · 平均流延迟 ${combinedPingMs}ms · 抖动 ${combinedJitterMs}ms · 0% 丢包`;
@@ -1710,7 +1741,12 @@ async function main() {
       : `API Key 实测未通过: ${liveStreamReport.error}`;
     emitLog(s6Status, '真实测速', s6Summary);
     if (!liveStreamReport.ok) {
-      recommendations.push(`可选 Gemini API Key 实测提示：${liveStreamReport.error}（此项不影响 Antigravity 账号本身，请检查 API Key 或当前节点是否支持 Google AI Studio）。`);
+      const locUnsupported = /location is not supported/i.test(String(liveStreamReport.error || ''));
+      if (locUnsupported && (countryCode === 'HK' || countryCode === 'MO')) {
+        recommendations.push('可选 AI Studio 测速提示：Antigravity 客户端已支持港澳地区，但独立 Google AI Studio API Key 在部分港澳 IP 上可能仍有独立区域策略，不影响正常登录使用 Antigravity。');
+      } else {
+        recommendations.push(`可选 Gemini API Key 实测提示：${liveStreamReport.error}（此项不影响 Antigravity 账号本身，请检查 API Key 或当前节点是否支持 Google AI Studio）。`);
+      }
     }
     checks.push({
       id: 'gemini_live_stream',
@@ -1780,7 +1816,7 @@ async function main() {
 
   if (recommendations.length === 0) {
     recommendations.push('当前网络环境、出口地区、TLS 证书及 Gemini HTTP/2 多路复用流均处于最佳状态，可直接放心启动 Antigravity！');
-    recommendations.push('温馨提示：Google 个人账号注册/服务条款归属地 (ToS Country) 需同样处于支持地区（如美/日/新/台），切勿在 Antigravity 运行中途频繁跨国切换节点。');
+    recommendations.push('温馨提示：Google 个人账号注册/服务条款归属地 (ToS Country) 需同样处于支持地区（如港/澳/台/新/日/美等），切勿在 Antigravity 运行中途频繁跨国切换节点。');
   }
 
   const finalReport = {
